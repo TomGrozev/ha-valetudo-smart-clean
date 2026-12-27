@@ -1,6 +1,7 @@
 {
   "domain": "valetudo_smart_clean",
   "name": "Valetudo Smart Clean",
+  "categories": ["appliances_cleaning.cleaning"],
   "codeowners": ["@TomGrozev"],
   "config_flow": true,
   "dependencies": [],

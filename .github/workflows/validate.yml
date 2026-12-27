@@ -22,6 +22,8 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Topics are repository metadata, not something a PR can set.
+          ignore: topics
 
   pytest:
     name: Tests
