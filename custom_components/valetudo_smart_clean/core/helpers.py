@@ -131,7 +131,13 @@ def room_blocker(
 
 
 def remaining(job: Job) -> list[str]:
-    return [room for room in job.rooms if room not in job.done and room not in job.dropped]
+    return [
+        room
+        for room in job.rooms
+        if room not in job.done
+        and room not in job.dropped
+        and room not in job.deferred
+    ]
 
 
 def dock_trip(job: Job, snap: Snapshot) -> bool:
@@ -165,6 +171,9 @@ def judging_position(snap: Snapshot) -> str | None:
     return snap.position
 
 
+EXIT_CONFIRM_SECONDS = 15.0
+
+
 def judge_rooms(
     job: Job,
     state: State,
@@ -172,19 +181,26 @@ def judge_rooms(
     cfg: Config,
     *,
     error_position: str | None = None,
-    record_durations: bool = False,
+    require_exit: bool = False,
+    immediate_rooms: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Mark rooms done; returns the ids newly marked, in job order."""
     newly_done: list[str] = []
     current = judging_position(snap)
     for room_id in judged_rooms(job, cfg):
-        if room_id in job.done or room_id in job.dropped:
+        if room_id in job.done or room_id in job.dropped or room_id in job.deferred:
             continue
         if error_position is not None and room_id == error_position:
             continue
         # A room the robot is still in can still be being cleaned.
         if room_id == current:
             continue
+        if require_exit and room_id not in immediate_rooms:
+            away_since = job.outside_since.get(room_id)
+            if away_since is None or (
+                snap.now - away_since
+            ).total_seconds() < EXIT_CONFIRM_SECONDS:
+                continue
         room_state = state.rooms.get(room_id)
         if room_state is None:
             continue
@@ -192,9 +208,8 @@ def judge_rooms(
         if presence < presence_threshold(cfg, room_state):
             continue
         job.done.append(room_id)
+        job.outside_since.pop(room_id, None)
         room_state.last_cleaned = snap.now
-        if record_durations:
-            room_state.durations = (room_state.durations + [presence])[-5:]
         newly_done.append(room_id)
     return newly_done
 

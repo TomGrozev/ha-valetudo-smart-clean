@@ -163,7 +163,8 @@ class Job:
     job_id: str
     origin: JobOrigin
     rooms: tuple[str, ...]
-    """Requested rooms; empty for EXTERNAL, where any room can count."""
+    """Requested rooms in the current queue order; blocked rooms move to the
+    back when they rejoin. Empty for EXTERNAL, where any room can count."""
     dispatched: tuple[str, ...]
     """Rooms in the last command sent to the robot."""
     phase: JobPhase
@@ -173,13 +174,20 @@ class Job:
     """Cumulative seconds per room while the robot was cleaning."""
     done: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
-    """Removed mid-job because they became blocked; no attempt is consumed."""
+    """Removed mid-job without retry (skipped by the user); no attempt is consumed."""
+    deferred: list[str] = field(default_factory=list)
+    """Blocked rooms put aside for later. They remain part of the job and are
+    retried when the blocker clears, in this job or a later one."""
     last_position: str | None = None
     last_seen: datetime | None = None
     last_vacuum: VacuumStatus | None = None
     """Vacuum status at last_seen; presence is credited only for time spent cleaning."""
+    outside_since: dict[str, datetime] = field(default_factory=dict)
+    """When the robot was first seen outside each room while busy."""
     stop: StopCause | None = None
     stop_reason: str | None = None
+    global_blocked: bool = False
+    """Stopped by a house-wide blocker rather than a single room blocker."""
     return_home_sent_at: datetime | None = None
     """When ReturnHome was last emitted; RETURNING retries it once per dispatch_timeout."""
     return_home_count: int = 0
@@ -191,7 +199,14 @@ class Job:
     resume_expired: bool = False
     """Docked with flag resumable past resume_timeout; attempts are charged on the end."""
     continuations: int = 0
-    """Mid-job dock trips that ended in the remaining rooms being sent again."""
+    """Mid-job dock trips that ended in the remaining rooms being sent again.
+    Reset whenever a room completes, so a robot that docks between rooms can
+    still finish the whole list in one job."""
+    replan_needed: bool = False
+    """A room blocker changed the target list mid-job; the remaining rooms have
+    not been sent again yet."""
+    replan_reason: str | None = None
+    """Why rooms were deferred or dropped; becomes the stop reason when nothing is left."""
     error: str | None = None
     error_position: str | None = None
 
@@ -206,7 +221,10 @@ class JobResult:
     failed: tuple[str, ...]
     """Rooms that consumed an attempt."""
     dropped: tuple[str, ...]
+    """Rooms removed without retry (skipped by the user)."""
     reason: str | None
+    deferred: tuple[str, ...] = ()
+    """Blocked rooms set aside to come back to later."""
 
 
 @dataclass
@@ -225,8 +243,6 @@ class State:
     rooms: dict[str, RoomState] = field(default_factory=dict)
     job: Job | None = None
     cooldown_until: datetime | None = None
-    isolate_on: date | None = None
-    """One room per automatic job on this date, after an error left several rooms unclear."""
     last_result: JobResult | None = None
     report_sent_on: date | None = None
     stats: DayStats = field(default_factory=DayStats)

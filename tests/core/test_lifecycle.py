@@ -42,7 +42,7 @@ def test_mid_job_recharge_does_not_end_the_job():
     assert sim.state.last_result.done == ("kitchen",)
 
 
-def test_error_with_several_open_rooms_consumes_no_attempts_and_isolates():
+def test_error_with_several_open_rooms_charges_error_room_and_keeps_rest():
     cfg = make_cfg(("kitchen", "toilet", "study"), retry_delay=timedelta(minutes=60))
     sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
     sim.step(0)
@@ -52,10 +52,11 @@ def test_error_with_several_open_rooms_consumes_no_attempts_and_isolates():
     ended = sim.step(0, vacuum=VacuumStatus.ERROR, error="Stuck", position="kitchen")
     assert sim.state.job is None
     assert sim.state.last_result.end == JobEnd.ERROR
-    assert sim.state.last_result.failed == ()
-    assert sim.state.isolate_on == sim.now.date()
+    assert sim.state.last_result.failed == ("kitchen",)
     assert sim.state.cooldown_until is not None
-    assert all(room.attempts == 0 for room in sim.state.rooms.values())
+    assert sim.state.rooms["kitchen"].attempts == 1
+    assert sim.state.rooms["toilet"].attempts == 0
+    assert sim.state.rooms["study"].attempts == 0
     errors = notifies(ended, NotifyKind.JOB_ERROR)
     assert len(errors) == 1
     assert errors[0].level == "time-sensitive"
@@ -63,7 +64,7 @@ def test_error_with_several_open_rooms_consumes_no_attempts_and_isolates():
 
     sim.step(0, vacuum=VacuumStatus.DOCKED, error=None)
     dispatch = sim.step(3600)
-    assert clean_commands(dispatch) == [CleanRooms(("kitchen",))]
+    assert clean_commands(dispatch) == [CleanRooms(("kitchen", "toilet", "study"))]
     assert sim.state.job is not None
 
 
@@ -132,6 +133,34 @@ def test_external_job_stamps_rooms_without_consuming_attempts():
     assert sim.state.last_result.origin == JobOrigin.EXTERNAL
     assert sim.state.last_result.end == JobEnd.COMPLETED
     assert sim.state.last_result.done == ("kitchen",)
-    assert sim.state.rooms["kitchen"].last_cleaned == sim.now
+    assert sim.state.rooms["kitchen"].last_cleaned == at(10, 1)
     assert sim.state.rooms["kitchen"].attempts == 0
+    assert sim.state.rooms["toilet"].attempts == 0
+
+
+def test_error_at_unknown_position_charges_last_open_room():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(10)
+
+    sim.step(0, vacuum=VacuumStatus.ERROR, error="Stuck", position="hallway")
+    assert sim.state.job is None
+    assert sim.state.last_result.end == JobEnd.ERROR
+    assert sim.state.last_result.failed == ("kitchen",)
+    assert sim.state.rooms["kitchen"].attempts == 1
+    assert sim.state.rooms["toilet"].attempts == 0
+
+
+def test_error_without_any_position_charges_first_open_dispatched_room():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+
+    sim.step(0, vacuum=VacuumStatus.ERROR, error="Stuck", position=None)
+    assert sim.state.job is None
+    assert sim.state.last_result.end == JobEnd.ERROR
+    assert sim.state.last_result.failed == ("kitchen",)
+    assert sim.state.rooms["kitchen"].attempts == 1
     assert sim.state.rooms["toilet"].attempts == 0

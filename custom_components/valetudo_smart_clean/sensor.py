@@ -162,5 +162,6 @@ class LastJobSensor(_BaseSensor):
             "done": list(result.done),
             "failed": list(result.failed),
             "dropped": list(result.dropped),
+            "deferred": list(result.deferred),
             "reason": result.reason,
         }

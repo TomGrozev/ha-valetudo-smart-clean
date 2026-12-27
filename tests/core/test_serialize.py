@@ -64,3 +64,47 @@ def test_state_from_dict_adds_missing_and_drops_unknown_rooms():
     assert restored.rooms["toilet"].attempts == 0
     assert set(restored.room_enabled) == {"kitchen", "toilet"}
     assert restored.room_enabled["toilet"] is True
+
+
+def test_deferred_and_replan_state_survive_restart():
+    cfg = make_cfg(("kitchen", "toilet", "study"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(10)
+    sim.step(
+        0, active_blockers={"binary_sensor.toilet_blocked": "Someone is in the toilet"}
+    )
+    job = sim.state.job
+    assert job is not None
+    assert job.deferred == ["toilet"]
+    assert job.replan_needed
+    assert job.replan_reason == "Someone is in the toilet"
+
+    saved = state_to_dict(sim.state)
+    assert json.loads(json.dumps(saved)) == saved
+    restored = state_from_dict(saved, cfg)
+    assert restored.job is not None
+    assert restored.job.deferred == ["toilet"]
+    assert restored.job.replan_needed is True
+    assert restored.job.replan_reason == "Someone is in the toilet"
+
+    sim.step(0, vacuum=VacuumStatus.ERROR, error="Stuck", position="kitchen")
+    finished = state_from_dict(state_to_dict(sim.state), cfg)
+    assert finished.last_result is not None
+    assert finished.last_result.dropped == ()
+    assert finished.last_result.deferred == ("toilet",)
+
+
+def test_global_blocked_flag_survives_restart():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(10)
+    sim.step(0, active_blockers={"binary_sensor.house_quiet": "House is quiet"})
+    assert sim.state.job.global_blocked is True
+
+    restored = state_from_dict(state_to_dict(sim.state), cfg)
+    assert restored.job is not None
+    assert restored.job.global_blocked is True

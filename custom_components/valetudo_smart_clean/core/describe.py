@@ -157,12 +157,7 @@ def describe(state: State, snap: Snapshot, cfg: Config) -> StatusView:
         if not is_enabled(state, room_id):
             status = RoomStatus.EXCLUDED
             reason = "Automatic cleaning is off for this room"
-        elif (
-            job is not None
-            and room_id in job.rooms
-            and room_id not in job.done
-            and room_id not in job.dropped
-        ):
+        elif job is not None and room_id in left:
             status = RoomStatus.CLEANING
         elif room_state.skipped_on == today or attempts >= cfg.max_attempts:
             status = RoomStatus.SKIPPED

@@ -71,17 +71,24 @@ def _job_to_dict(job: Job) -> dict:
         "presence": {room: float(value) for room, value in job.presence.items()},
         "done": list(job.done),
         "dropped": list(job.dropped),
+        "deferred": list(job.deferred),
         "last_position": job.last_position,
+        "outside_since": {
+            room: _opt_dt(when) for room, when in job.outside_since.items()
+        },
         "last_seen": _opt_dt(job.last_seen),
         "last_vacuum": job.last_vacuum.value if job.last_vacuum is not None else None,
         "stop": job.stop.value if job.stop is not None else None,
         "stop_reason": job.stop_reason,
+        "global_blocked": job.global_blocked,
         "return_home_sent_at": _opt_dt(job.return_home_sent_at),
         "return_home_count": job.return_home_count,
         "return_home_failed": job.return_home_failed,
         "dispatch_since": _opt_dt(job.dispatch_since),
         "resume_expired": job.resume_expired,
         "continuations": job.continuations,
+        "replan_needed": job.replan_needed,
+        "replan_reason": job.replan_reason,
         "error": job.error,
         "error_position": job.error_position,
     }
@@ -106,17 +113,26 @@ def _job_from_dict(data: dict) -> Job:
         },
         done=list(data.get("done") or []),
         dropped=list(data.get("dropped") or []),
+        deferred=list(data.get("deferred") or []),
         last_position=data.get("last_position"),
+        outside_since={
+            str(room): when
+            for room, raw in (data.get("outside_since") or {}).items()
+            if (when := _dt_in(raw)) is not None
+        },
         last_seen=_dt_in(data.get("last_seen")),
         last_vacuum=VacuumStatus(last_vacuum) if last_vacuum else None,
         stop=StopCause(stop) if stop else None,
         stop_reason=data.get("stop_reason"),
+        global_blocked=bool(data.get("global_blocked")),
         return_home_sent_at=_dt_in(data.get("return_home_sent_at")),
         return_home_count=int(data.get("return_home_count") or 0),
         return_home_failed=bool(data.get("return_home_failed")),
         dispatch_since=_dt_in(data.get("dispatch_since")),
         resume_expired=bool(data.get("resume_expired")),
         continuations=int(data.get("continuations") or 0),
+        replan_needed=bool(data.get("replan_needed")),
+        replan_reason=data.get("replan_reason"),
         error=data.get("error"),
         error_position=data.get("error_position"),
     )
@@ -131,6 +147,7 @@ def _result_to_dict(result: JobResult) -> dict:
         "done": list(result.done),
         "failed": list(result.failed),
         "dropped": list(result.dropped),
+        "deferred": list(result.deferred),
         "reason": result.reason,
     }
 
@@ -147,6 +164,7 @@ def _result_from_dict(data: dict) -> JobResult:
         failed=tuple(data.get("failed") or ()),
         dropped=tuple(data.get("dropped") or ()),
         reason=data.get("reason"),
+        deferred=tuple(data.get("deferred") or ()),
     )
 
 
@@ -158,7 +176,6 @@ def state_to_dict(state: State) -> dict:
         "rooms": {room_id: _room_to_dict(room) for room_id, room in state.rooms.items()},
         "job": _job_to_dict(state.job) if state.job is not None else None,
         "cooldown_until": _opt_dt(state.cooldown_until),
-        "isolate_on": _opt_date(state.isolate_on),
         "last_result": (
             _result_to_dict(state.last_result) if state.last_result is not None else None
         ),
@@ -191,7 +208,6 @@ def state_from_dict(data: dict, cfg: Config) -> State:
         },
         job=_job_from_dict(job_data) if job_data else None,
         cooldown_until=_dt_in(data.get("cooldown_until")),
-        isolate_on=_date_in(data.get("isolate_on")),
         last_result=_result_from_dict(result_data) if result_data else None,
         report_sent_on=_date_in(data.get("report_sent_on")),
         stats=DayStats(

@@ -100,8 +100,6 @@ def plan(state: State, snap: Snapshot, cfg: Config) -> list[Command]:
     if failed_gates(state, snap, cfg):
         return []
     eligible = eligible_rooms(state, snap, cfg)
-    if state.isolate_on == snap.now.date():
-        eligible = eligible[:1]
     if not eligible:
         return []
 

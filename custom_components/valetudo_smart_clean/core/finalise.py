@@ -6,6 +6,7 @@ from .helpers import (
     ensure_day,
     judge_rooms,
     names,
+    remaining,
     room_done_emits,
     room_name,
 )
@@ -103,11 +104,20 @@ def end_job(
         snap,
         cfg,
         error_position=job.error_position if end == JobEnd.ERROR else None,
-        record_durations=end == JobEnd.COMPLETED,
     )
     commands.extend(room_done_emits(newly_done, snap.now))
 
-    open_rooms = [room for room in job.rooms if room not in job.done and room not in job.dropped]
+    if end == JobEnd.COMPLETED:
+        # Record the full presence for every room finished in this job,
+        # including rooms judged done while the job was still running.
+        for room_id in job.done:
+            room_state = state.rooms.get(room_id)
+            presence = job.presence.get(room_id, 0.0)
+            if room_state is not None and presence > 0:
+                room_state.durations = (room_state.durations + [presence])[-5:]
+
+    open_rooms = remaining(job)
+    open_set = set(open_rooms)
     failed: list[str] = []
     if job.origin in (JobOrigin.AUTO, JobOrigin.MANUAL):
         if end == JobEnd.COMPLETED:
@@ -115,23 +125,23 @@ def end_job(
         elif end == JobEnd.ERROR:
             if len(open_rooms) == 1:
                 failed = open_rooms
-            elif len(open_rooms) > 1:
-                state.isolate_on = today
+            elif job.error_position in open_set:
+                failed = [job.error_position]
+            elif job.last_position in open_set:
+                failed = [job.last_position]
+            elif open_rooms:
+                failed = [
+                    next(
+                        (room for room in job.dispatched if room in open_set),
+                        open_rooms[0],
+                    )
+                ]
         elif end == JobEnd.INTERRUPTED:
             if job.resume_expired or job.return_home_failed:
-                failed = [
-                    room
-                    for room in job.dispatched
-                    if room not in job.done and room not in job.dropped
-                ]
+                failed = [room for room in job.dispatched if room in open_set]
             elif job.stop == StopCause.PAUSE_TIMEOUT:
                 paused_room = job.last_position
-                if (
-                    paused_room is not None
-                    and paused_room in job.rooms
-                    and paused_room not in job.done
-                    and paused_room not in job.dropped
-                ):
+                if paused_room in open_set:
                     failed = [paused_room]
 
     for room_id in failed:
@@ -154,6 +164,14 @@ def end_job(
             commands.append(_skipped_notification(state, snap, cfg, room_id))
 
     if end == JobEnd.COMPLETED and job.done:
+        state.cooldown_until = None
+    elif (
+        end == JobEnd.INTERRUPTED
+        and job.stop == StopCause.BLOCKED
+        and not failed
+        and not job.global_blocked
+    ):
+        # A room blocker uses no attempt; retry as soon as it clears.
         state.cooldown_until = None
     else:
         state.cooldown_until = snap.now + cfg.retry_delay
@@ -183,8 +201,9 @@ def end_job(
         ended_at=snap.now,
         done=tuple(job.done),
         failed=tuple(failed),
-        dropped=tuple(job.dropped),
+        dropped=tuple(room for room in job.rooms if room in job.dropped),
         reason=reason or job.stop_reason,
+        deferred=tuple(room for room in job.rooms if room in job.deferred),
     )
     state.stats.jobs += 1
     if end == JobEnd.ERROR:
