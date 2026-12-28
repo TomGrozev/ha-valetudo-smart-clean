@@ -94,7 +94,9 @@ def _run_day(seed: int) -> dict[str, int]:
                     left = [
                         room
                         for room in job.rooms
-                        if room not in job.done and room not in job.dropped
+                        if room not in job.done
+                        and room not in job.dropped
+                        and room not in job.deferred
                     ]
                     if left:
                         blocked = rng.choice(left)

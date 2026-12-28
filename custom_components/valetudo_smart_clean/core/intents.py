@@ -141,7 +141,6 @@ def apply_intent(state: State, intent: Intent, snap: Snapshot, cfg: Config) -> R
             room.attempts = 0
             room.attempts_on = None
         new_state.cooldown_until = None
-        new_state.isolate_on = None
 
     elif isinstance(intent, MarkCleaned):
         room = new_state.rooms.get(intent.room)

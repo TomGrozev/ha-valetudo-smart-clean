@@ -11,6 +11,7 @@ from core.models import (
     JobPhase,
     NotifyKind,
     ReturnHome,
+    SkipToday,
     StopCause,
     VacuumStatus,
 )
@@ -208,7 +209,7 @@ def test_return_home_is_retried_at_most_once_per_dispatch_timeout():
     ] != []
 
 
-def test_blocked_current_room_dropped_mid_clean_is_never_judged_done():
+def test_blocked_current_room_deferred_mid_clean_is_never_judged_done():
     cfg = make_cfg(("kitchen",))
     sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
     sim.step(0)
@@ -221,7 +222,7 @@ def test_blocked_current_room_dropped_mid_clean_is_never_judged_done():
             "binary_sensor.kitchen_blocked": "Someone is in the kitchen"
         },
     )
-    assert sim.state.job.dropped == ["kitchen"]
+    assert sim.state.job.deferred == ["kitchen"]
     assert sim.state.job.phase == JobPhase.RETURNING
 
     sim.step(0, vacuum=VacuumStatus.RETURNING, position=None)
@@ -232,7 +233,8 @@ def test_blocked_current_room_dropped_mid_clean_is_never_judged_done():
     assert sim.state.rooms["kitchen"].last_cleaned is None
     assert sim.state.rooms["kitchen"].attempts == 0
     assert sim.state.last_result.done == ()
-    assert sim.state.last_result.dropped == ("kitchen",)
+    assert sim.state.last_result.dropped == ()
+    assert sim.state.last_result.deferred == ("kitchen",)
 
 
 def test_return_home_timestamp_and_resume_expiry_survive_restart():
@@ -251,7 +253,7 @@ def test_return_home_timestamp_and_resume_expiry_survive_restart():
     assert restored.job.resume_expired is True
 
 
-def test_job_stopped_actions_include_dropped_rooms():
+def test_job_stopped_actions_include_deferred_rooms():
     cfg = make_cfg(("kitchen", "toilet"))
     sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
     sim.step(0)
@@ -261,7 +263,7 @@ def test_job_stopped_actions_include_dropped_rooms():
     sim.step(
         0, active_blockers={"binary_sensor.toilet_blocked": "Someone is in the toilet"}
     )
-    assert sim.state.job.dropped == ["toilet"]
+    assert sim.state.job.deferred == ["toilet"]
 
     sim.step(
         0,
@@ -283,3 +285,110 @@ def test_job_stopped_actions_include_dropped_rooms():
         "VSC_SKIP:toilet",
     }
     assert "Still to clean" in stopped[0].message
+
+
+def test_manual_job_revives_deferred_room_ignoring_due_gate():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    commands = run_intent(sim, CleanNow(("kitchen", "toilet"), False))
+    assert clean_commands(commands) == [CleanRooms(("kitchen", "toilet"))]
+    assert sim.state.job.origin == JobOrigin.MANUAL
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(10)
+    sim.step(
+        0, active_blockers={"binary_sensor.toilet_blocked": "Someone is in the toilet"}
+    )
+    assert sim.state.job.deferred == ["toilet"]
+
+    toilet = sim.state.rooms["toilet"]
+    toilet.skipped_on = sim.now.date()
+    toilet.attempts = 2
+    toilet.attempts_on = sim.now.date()
+    sim.state.room_enabled["toilet"] = False
+
+    sim.step(0, active_blockers={})
+    job = sim.state.job
+    assert job is not None
+    assert job.origin == JobOrigin.MANUAL
+    assert job.deferred == []
+    assert "toilet" in job.rooms
+
+
+def test_skip_today_on_deferred_room_drops_it_without_judging_done():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(10)
+    sim.step(
+        0, active_blockers={"binary_sensor.toilet_blocked": "Someone is in the toilet"}
+    )
+    assert sim.state.job.deferred == ["toilet"]
+    # Even a stale presence value must not turn a skipped deferred room into done.
+    sim.state.job.presence["toilet"] = 100.0
+
+    run_intent(sim, SkipToday("toilet"))
+    job = sim.state.job
+    assert job is not None
+    assert job.deferred == []
+    assert job.dropped == ["toilet"]
+    assert job.done == []
+    assert sim.state.rooms["toilet"].skipped_on == sim.now.date()
+
+
+def test_manual_ignore_blockers_job_flushes_skipped_room_replan():
+    cfg = make_cfg(("kitchen", "toilet", "study"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    commands = run_intent(sim, CleanNow(("kitchen", "toilet", "study")))
+    assert clean_commands(commands) == [CleanRooms(("kitchen", "toilet", "study"))]
+    assert sim.state.job.ignore_blockers
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(40)
+
+    run_intent(sim, SkipToday("toilet"))
+    assert sim.state.job.dropped == ["toilet"]
+    assert sim.state.job.replan_needed
+
+    sim.step(0, position="hallway")
+    assert clean_commands(sim.commands) == []
+    sim.step(14, position="hallway")
+    assert clean_commands(sim.commands) == []
+    assert sim.state.job.done == []
+    sim.step(1, position="hallway")
+    assert clean_commands(sim.commands) == []
+    assert sim.state.job.done == ["kitchen"]
+
+    # Entering the skipped room redirects the robot to the remaining room even
+    # though this manual job ignores blockers.
+    commands = sim.step(0, position="toilet")
+    assert clean_commands(commands) == [CleanRooms(("study",))]
+
+
+def test_skipping_the_only_remaining_room_ends_completed_not_blocked():
+    cfg = make_cfg(("kitchen", "toilet"))
+    sim = Sim(cfg, make_state(cfg, at(10, 0)), at(10, 0))
+    sim.step(0)
+    sim.step(3, vacuum=VacuumStatus.CLEANING, position="kitchen")
+    sim.step(40)
+
+    run_intent(sim, SkipToday("toilet"))
+    sim.step(0, position="hallway")
+    assert sim.step(14, position="hallway") == ()
+    commands = sim.step(1, position="hallway")
+    job = sim.state.job
+    assert job is not None
+    assert job.done == ["kitchen"]
+    assert job.phase == JobPhase.RETURNING
+    assert job.stop is None
+    assert any(isinstance(command, ReturnHome) for command in commands)
+
+    sim.step(0, vacuum=VacuumStatus.RETURNING, position=None)
+    sim.step(60, vacuum=VacuumStatus.DOCKED, position=None)
+    ended = sim.step(60)
+    assert sim.state.job is None
+    assert sim.state.last_result.end == JobEnd.COMPLETED
+    assert sim.state.last_result.done == ("kitchen",)
+    assert sim.state.last_result.dropped == ("toilet",)
+    assert sim.state.last_result.failed == ()
+    assert sim.state.cooldown_until is None
+    assert notifies(ended, NotifyKind.JOB_STOPPED) == []

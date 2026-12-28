@@ -24,11 +24,18 @@ decision is recomputed from the current entity states on every change and every
   and marks a room done only when it has had enough presence.
 - Recognises a mid-job dock trip (emptying the bin, a recharge) and keeps the
   job open: the robot may carry on by itself, or the rooms still to clean are
-  sent again once as part of the same job.
+  sent again as part of the same job. Finishing a room resets the resend
+  allowance, so a robot that docks after each room still completes the whole
+  list in one job.
+- When a room becomes blocked mid-job, stops cleaning that room and sends the
+  robot to a different room. The blocked room is put at the back of the queue,
+  not dropped: it is retried as soon as the blocker clears, or in the next job
+  if it is still blocked when the job ends.
 - Retries a room that did not get clean, up to twice a day, then skips it until
   tomorrow and asks you on your phone whether to try again.
-- Stops and sends the robot home when a blocker turns on, when it pauses too
-  long, or when it reports an error.
+- Stops and sends the robot home when a global blocker turns on, when it pauses
+  too long, or when it reports an error. A room blocker only sets that room
+  aside so the robot cleans the other rooms first and comes back to it.
 - Optionally drops the fan while crossing rooms that are not part of the job.
 
 ## How it decides a room is clean
@@ -57,17 +64,24 @@ diffing the map.
 
 Each room gets **two automatic attempts per day**. An attempt is used when a
 job ends with the room not clean: it completed without enough presence, the
-robot errored in it, or it was paused too long. Blocked-away rooms are dropped
-without using an attempt.
+robot errored in it, or it was paused too long. If the robot errors with several
+rooms still open, only the room it errored in uses an attempt; the other rooms
+stay in the next job. Blocked-away rooms are set aside without using an
+attempt and stay due for later.
 
 A job that docks part-way through is not over. Valetudo drops the resumable flag
 when the robot reaches the dock, so the integration goes by the rooms still to
 clean instead: a docked robot with work left is emptying its bin or recharging.
 The job stays open, the robot may carry on by itself, and if it is still docked
 ten minutes later the remaining rooms are sent again as part of the same job.
-One resend is allowed per job; a later dock wait ends the job as completed and
-charges the rooms that never got cleaned. An error, a blocker or a pause timeout
-still ends the job straight away.
+Each completed room resets the resend allowance, so a robot that docks between
+rooms can still finish every room in one job; a dock wait that makes no
+progress ends the job as completed and charges the rooms that never got
+cleaned. A room blocker sets that room aside and redirects the robot to the
+rest, coming back to it once the blocker clears; it stays due for the next job
+if the job ends while it is still blocked. If no rooms remain, the robot is sent
+home as blocked. A global blocker, an error or a pause timeout still ends the
+job straight away.
 
 When a room reaches two attempts it is skipped until tomorrow, and you get a
 notification with **Try again**. Tapping it clears the room's skip and attempts
@@ -76,9 +90,11 @@ are not counted; you get a notification with **Clean anyway** and **Skip room**
 buttons instead.
 
 Every retry is separated by a cooldown (one hour by default), so the robot
-cannot loop on one room. The next automatic start is also gated on the robot
-sitting docked for a while, which keeps a reboot or a manual run from
-triggering an immediate job.
+cannot loop on one room. A stop caused only by per-room blockers uses no
+attempt and has no cooldown: it resumes as soon as those blockers clear. A
+global blocker uses no attempt but still waits out the cooldown. The next
+automatic start is also gated on the robot sitting docked for a while, which
+keeps a reboot or a manual run from triggering an immediate job.
 
 ## Entities
 
@@ -91,7 +107,7 @@ One device per robot, named `<vacuum name> Smart Clean`.
 | `switch.<room>` | Include or exclude a room from automatic cleaning. |
 | `sensor.<...>_status` | One sentence: what is happening and why. Attributes: `phase`, `failed_gates`, `job_rooms`, `remaining`, `next_attempt_at`. |
 | `sensor.<room>` | `cleaning`, `ready`, `waiting`, `fresh`, `skipped` or `excluded`. Attributes: `reason`, `last_cleaned`, `estimate_s`, `attempts_today`. |
-| `sensor.<...>_last_job` | How the last job ended, with `done`, `failed`, `dropped` and `reason`. |
+| `sensor.<...>_last_job` | How the last job ended, with `done`, `failed`, `dropped`, `deferred` and `reason`. |
 
 ## Services
 
